@@ -7,6 +7,8 @@
 #include <glm/ext/matrix_float4x4.hpp>
 #include <glm/ext/matrix_transform.hpp>
 #include <glm/ext/vector_float3.hpp>
+#include <glm/ext/vector_int2.hpp>
+#include <glm/gtc/constants.hpp>
 #include <memory>
 
 #ifdef SPH_HAS_OPENGL
@@ -50,13 +52,23 @@ glm::mat4 projection_matrix(graphics_api api, float fov_y, float aspect, float z
     return glm::perspectiveRH_NO(fov_y, aspect, z_near, z_far);
 }
 
-frame_params_gpu make_frame_params(
-    graphics_api api, const frame_input& input, const glm::vec3& box_size, int width, int height)
+frame_params_gpu make_frame_params(graphics_api api,
+                                   const frame_input& input,
+                                   const glm::vec3& box_size,
+                                   glm::ivec2 viewport,
+                                   int quarter_turns)
 {
-    const float aspect = height > 0 ? static_cast<float>(width) / static_cast<float>(height) : 1.0F;
+    const float aspect =
+        viewport.y > 0 ? static_cast<float>(viewport.x) / static_cast<float>(viewport.y) : 1.0F;
     frame_params_gpu params{};
     params.view = input.view;
     params.projection = projection_matrix(api, input.fov_y, aspect, input.z_near, input.z_far);
+    if (quarter_turns != 0) {
+        // Clockwise on screen: Vulkan clip space has y pointing down.
+        const float angle = glm::half_pi<float>() * static_cast<float>(quarter_turns);
+        params.projection =
+            glm::rotate(glm::mat4(1.0F), angle, glm::vec3(0.0F, 0.0F, 1.0F)) * params.projection;
+    }
     params.box_size = glm::vec4(box_size, 0.0F);
     params.style = glm::vec4(input.sphere_radius, input.color_speed_scale, 0.0F, 0.0F);
     return params;

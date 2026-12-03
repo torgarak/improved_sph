@@ -104,6 +104,8 @@ private:
     void read_frame_timestamps(frame_resources& frame);
     // Returns false when no image can be drawn this frame.
     [[nodiscard]] bool ensure_swapchain();
+    // Swapchain size as the user sees it (the images are pre-rotated on Android).
+    [[nodiscard]] VkExtent2D display_extent() const;
     void record_frame(frame_resources& frame, const frame_input& input, uint32_t image_index);
     void record_draw(VkCommandBuffer cmd, const frame_resources& frame, uint32_t image_index);
     void record_capture(VkCommandBuffer cmd, uint32_t image_index);
@@ -131,6 +133,7 @@ private:
     VkRenderPass render_pass_ = VK_NULL_HANDLE;
     VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
     VkExtent2D swapchain_extent_{};
+    VkSurfaceTransformFlagBitsKHR swapchain_transform_ = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
     std::vector<VkImage> swapchain_images_;
     std::vector<VkImageView> swapchain_views_;
     std::vector<VkFramebuffer> framebuffers_;

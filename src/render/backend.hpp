@@ -113,8 +113,14 @@ struct frame_params_gpu {
 };
 static_assert(sizeof(frame_params_gpu) == 2 * (sizeof(glm::mat4) + sizeof(glm::vec4)));
 
-frame_params_gpu make_frame_params(
-    graphics_api api, const frame_input& input, const glm::vec3& box_size, int width, int height);
+// `viewport` is the image size as the user sees it. `quarter_turns` is the
+// clockwise pre-rotation the swapchain expects (Vulkan on Android, 0 elsewhere);
+// the scene is rotated in clip space so the compositor does not have to.
+frame_params_gpu make_frame_params(graphics_api api,
+                                   const frame_input& input,
+                                   const glm::vec3& box_size,
+                                   glm::ivec2 viewport,
+                                   int quarter_turns);
 
 } // namespace sph
 

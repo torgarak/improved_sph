@@ -26,13 +26,16 @@ constexpr glm::vec3 k_world_up{0.0F, 1.0F, 0.0F};
 
 } // namespace
 
-void orbit_camera::frame_box(const glm::vec3& box_size)
+void orbit_camera::frame_box(const glm::vec3& box_size, float aspect)
 {
     target_ = box_size / 2.0F;
     yaw_ = k_initial_yaw;
     pitch_ = k_initial_pitch;
     const float radius = glm::length(box_size) / 2.0F;
-    distance_ = k_frame_margin * radius / std::sin(fov_y_ / 2.0F);
+    // Portrait viewports (phones) are limited by the horizontal field of view.
+    const float half_fov_y = fov_y_ / 2.0F;
+    const float half_fov = std::min(half_fov_y, std::atan(aspect * std::tan(half_fov_y)));
+    distance_ = k_frame_margin * radius / std::sin(half_fov);
     min_distance_ = k_min_distance_per_radius * radius;
     max_distance_ = k_max_distance_per_radius * radius;
 }

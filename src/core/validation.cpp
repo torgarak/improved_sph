@@ -50,8 +50,8 @@ key_bits particle_key(const particle& p)
     const auto position = std::bit_cast<std::array<uint32_t, k_vec4_words>>(p.position);
     const auto velocity = std::bit_cast<std::array<uint32_t, k_vec4_words>>(p.velocity);
     key_bits key{};
-    const auto after_position = std::ranges::copy(position, key.begin()).out;
-    std::ranges::copy_n(velocity.begin(), k_xyz_words, after_position);
+    std::ranges::copy_n(
+        velocity.begin(), k_xyz_words, std::ranges::copy(position, key.begin()).out);
     return key;
 }
 

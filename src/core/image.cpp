@@ -134,7 +134,56 @@ std::vector<uint8_t> zlib_stored(std::span<const uint8_t> raw)
     return z;
 }
 
+struct pixel_position {
+    std::size_t x = 0;
+    std::size_t y = 0;
+};
+
+// Where pixel `p` of `image` lands after `turns` (1, 2 or 3) clockwise quarter turns.
+pixel_position rotated_position(pixel_position p, const rgba_image& image, int turns)
+{
+    const auto width = static_cast<std::size_t>(image.width);
+    const auto height = static_cast<std::size_t>(image.height);
+    switch (turns) {
+        case 1:
+            return {.x = height - 1 - p.y, .y = p.x};
+        case 2:
+            return {.x = width - 1 - p.x, .y = height - 1 - p.y};
+        default:
+            return {.x = p.y, .y = width - 1 - p.x};
+    }
+}
+
 } // namespace
+
+rgba_image rotate_clockwise(const rgba_image& image, int quarter_turns)
+{
+    constexpr int k_turns_per_circle = 4;
+    const int turns =
+        ((quarter_turns % k_turns_per_circle) + k_turns_per_circle) % k_turns_per_circle;
+    if (turns == 0 || is_empty(image)) {
+        return image;
+    }
+    const auto width = static_cast<std::size_t>(image.width);
+    const auto height = static_cast<std::size_t>(image.height);
+    const bool swap_axes = turns % 2 != 0;
+    rgba_image result;
+    result.width = swap_axes ? image.height : image.width;
+    result.height = swap_axes ? image.width : image.height;
+    result.rgba.resize(image.rgba.size());
+    const auto result_width = static_cast<std::size_t>(result.width);
+    const std::span<const uint8_t> source(image.rgba);
+    const std::span<uint8_t> target(result.rgba);
+    for (std::size_t y = 0; y < height; ++y) {
+        for (std::size_t x = 0; x < width; ++x) {
+            const pixel_position to = rotated_position({.x = x, .y = y}, image, turns);
+            std::ranges::copy(
+                source.subspan(((y * width) + x) * k_rgba_channels, k_rgba_channels),
+                target.subspan(((to.y * result_width) + to.x) * k_rgba_channels).begin());
+        }
+    }
+    return result;
+}
 
 bool write_png(const std::string& path, const rgba_image& image)
 {

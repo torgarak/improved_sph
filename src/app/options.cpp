@@ -193,6 +193,17 @@ constexpr std::array k_option_table = {
                      }},
 };
 
+// The table entry for `flag`, or nullptr.
+const option_entry* find_option(std::string_view flag)
+{
+    for (const option_entry& entry : k_option_table) {
+        if (entry.flag == flag) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
 } // namespace
 
 std::string usage()
@@ -238,8 +249,8 @@ app_options parse_options(int argc, char** argv)
     app_options options;
     while (!reader.done()) {
         const std::string_view flag = reader.take();
-        const auto entry = std::ranges::find(k_option_table, flag, &option_entry::flag);
-        if (entry == k_option_table.end()) {
+        const option_entry* entry = find_option(flag);
+        if (entry == nullptr) {
             throw std::invalid_argument("unknown option " + std::string(flag));
         }
         entry->handler(options, reader);

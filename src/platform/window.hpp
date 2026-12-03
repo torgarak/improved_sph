@@ -14,7 +14,14 @@ enum class graphics_api : std::uint8_t {
     opengl,
 };
 
-[[nodiscard]] const char* to_string(graphics_api api);
+[[nodiscard]] constexpr const char* to_string(graphics_api api)
+{
+#ifdef __ANDROID__
+    return api == graphics_api::vulkan ? "Vulkan" : "OpenGL ES";
+#else
+    return api == graphics_api::vulkan ? "Vulkan" : "OpenGL";
+#endif
+}
 
 // Platform-neutral input, already translated into camera / app intents. The GLFW
 // window maps mouse and keyboard to these; an Android front end would map touch

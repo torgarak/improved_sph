@@ -46,10 +46,25 @@ if(NOT ANDROID)
 endif()
 
 if(SPH_ENABLE_VULKAN)
-    find_package(Vulkan COMPONENTS glslc)
-    if(NOT Vulkan_FOUND OR NOT Vulkan_GLSLC_EXECUTABLE)
-        message(WARNING "Vulkan SDK (with glslc) not found: building without the Vulkan backend")
-        set(SPH_ENABLE_VULKAN OFF)
+    if(ANDROID)
+        # libvulkan and its headers are part of the NDK, and so is glslc (shader-tools).
+        file(GLOB SPH_NDK_SHADER_TOOLS LIST_DIRECTORIES true "${ANDROID_NDK}/shader-tools/*")
+        find_program(SPH_GLSLC glslc
+            HINTS ${SPH_NDK_SHADER_TOOLS} ENV VULKAN_SDK
+            PATH_SUFFIXES bin Bin
+            NO_CMAKE_FIND_ROOT_PATH)
+        if(NOT SPH_GLSLC)
+            message(WARNING "glslc not found in the NDK: building without the Vulkan backend")
+            set(SPH_ENABLE_VULKAN OFF)
+        endif()
+    else()
+        find_package(Vulkan COMPONENTS glslc)
+        if(NOT Vulkan_FOUND OR NOT Vulkan_GLSLC_EXECUTABLE)
+            message(WARNING "Vulkan SDK (with glslc) not found: building without the Vulkan backend")
+            set(SPH_ENABLE_VULKAN OFF)
+        else()
+            set(SPH_GLSLC ${Vulkan_GLSLC_EXECUTABLE})
+        endif()
     endif()
 endif()
 
@@ -135,7 +150,7 @@ foreach(entry IN LISTS SPH_SHADERS)
         add_custom_command(
             OUTPUT ${out}
             COMMAND ${CMAKE_COMMAND} -E make_directory ${SPH_GENERATED_DIR}/spv
-            COMMAND ${Vulkan_GLSLC_EXECUTABLE} -fshader-stage=${stage} -std=450core
+            COMMAND ${SPH_GLSLC} -fshader-stage=${stage} -std=450core
                     --target-env=vulkan1.1 -O ${define_args}
                     -I ${SPH_SHADER_DIR} -o ${spv} ${SPH_SHADER_DIR}/${file}
             COMMAND ${CMAKE_COMMAND} -DINPUT=${spv} -DOUTPUT=${out} -DSYMBOL=sph_spv_${name}
@@ -159,7 +174,6 @@ add_custom_target(sph_shaders DEPENDS ${SPH_EMBEDDED_HEADERS}
 # Application
 # ---------------------------------------------------------------------------
 set(SPH_SOURCES
-    src/main.cpp
     src/app/application.cpp
     src/app/application.hpp
     src/app/options.cpp
@@ -173,13 +187,24 @@ set(SPH_SOURCES
     src/core/validation.cpp
     src/core/validation.hpp
     src/platform/window.hpp
-    src/platform/glfw_window.cpp
-    src/platform/glfw_window.hpp
     src/render/backend.cpp
     src/render/backend.hpp
     src/render/shader_library.cpp
     src/render/shader_library.hpp)
 
+if(ANDROID)
+    list(APPEND SPH_SOURCES
+        src/platform/android/android_main.cpp
+        src/platform/android/android_window.cpp
+        src/platform/android/android_window.hpp
+        src/platform/android/touch_gestures.cpp
+        src/platform/android/touch_gestures.hpp)
+else()
+    list(APPEND SPH_SOURCES
+        src/main.cpp
+        src/platform/glfw_window.cpp
+        src/platform/glfw_window.hpp)
+endif()
 if(SPH_ENABLE_OPENGL)
     list(APPEND SPH_SOURCES src/render/gl/gl_backend.cpp src/render/gl/gl_backend.hpp)
     if(NOT ANDROID)
@@ -190,7 +215,20 @@ if(SPH_ENABLE_VULKAN)
     list(APPEND SPH_SOURCES src/render/vk/vk_backend.cpp src/render/vk/vk_backend.hpp)
 endif()
 
-add_executable(improved_sph ${SPH_SOURCES})
+if(ANDROID)
+    # Loaded by android.app.NativeActivity (android/app/src/main/AndroidManifest.xml).
+    add_library(native_app_glue STATIC
+        ${ANDROID_NDK}/sources/android/native_app_glue/android_native_app_glue.c)
+    target_include_directories(native_app_glue SYSTEM PUBLIC
+        ${ANDROID_NDK}/sources/android/native_app_glue)
+    target_link_libraries(native_app_glue PUBLIC android log)
+    add_library(improved_sph SHARED ${SPH_SOURCES})
+    target_link_libraries(improved_sph PRIVATE native_app_glue)
+    # The glue defines the activity's entry point; keep it although nothing references it.
+    target_link_options(improved_sph PRIVATE "-uANativeActivity_onCreate")
+else()
+    add_executable(improved_sph ${SPH_SOURCES})
+endif()
 add_dependencies(improved_sph sph_shaders)
 target_include_directories(improved_sph PRIVATE src ${SPH_GENERATED_DIR})
 target_link_libraries(improved_sph PRIVATE glm::glm)
@@ -214,7 +252,12 @@ if(SPH_ENABLE_OPENGL)
     endif()
 endif()
 if(SPH_ENABLE_VULKAN)
-    target_link_libraries(improved_sph PRIVATE Vulkan::Vulkan)
+    if(ANDROID)
+        target_link_libraries(improved_sph PRIVATE vulkan)
+        target_compile_definitions(improved_sph PRIVATE VK_USE_PLATFORM_ANDROID_KHR)
+    else()
+        target_link_libraries(improved_sph PRIVATE Vulkan::Vulkan)
+    endif()
 endif()
 
 if(MSVC)

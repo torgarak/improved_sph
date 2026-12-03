@@ -1,9 +1,12 @@
 // Copyright (c) 2017-2026, Samuel Ivan Gunadi. MIT License.
 #include "app/application.hpp"
 #include "app/options.hpp"
+#include "platform/glfw_window.hpp"
+#include "platform/window.hpp"
 
 #include <exception>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 
 #ifdef _WIN32
@@ -28,7 +31,10 @@ int main(int argc, char** argv)
             std::cout << sph::usage();
             return 0;
         }
-        sph::application app(options);
+        sph::application app(
+            options, [](sph::graphics_api api, int width, int height, bool visible) {
+                return std::make_unique<sph::glfw_window>(api, width, height, visible);
+            });
         return app.run();
     }
     catch (const std::invalid_argument& e) {

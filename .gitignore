@@ -12,3 +12,11 @@ CMakeUserPresets.json
 
 # Screenshots saved by the app
 screenshot_*.png
+
+# Android (Gradle)
+/android/.gradle/
+/android/.kotlin/
+/android/build/
+/android/app/build/
+/android/app/.cxx/
+/android/local.properties

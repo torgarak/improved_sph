@@ -22,11 +22,6 @@
 
 namespace sph {
 
-const char* to_string(graphics_api api)
-{
-    return api == graphics_api::vulkan ? "Vulkan" : "OpenGL";
-}
-
 namespace {
 
 constexpr int k_gl_major_version = 4;

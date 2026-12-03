@@ -24,8 +24,10 @@
 #include <vector>
 
 #ifdef __ANDROID__
+#include <EGL/egl.h>
 #include <GLES3/gl31.h>
-#define SPH_GLES 1
+// GL_EXT_disjoint_timer_query; needs the GLES 3 types above, so it is a separate block.
+#include <GLES2/gl2ext.h>
 #else
 #include <GL/gl3w.h> // function loader (defines the gl* entry points)
 #include <GL/glcorearb.h>
@@ -35,13 +37,54 @@ namespace sph {
 
 namespace {
 
+#ifdef __ANDROID__
+constexpr bool k_gles = true;
+constexpr GLenum k_time_elapsed = GL_TIME_ELAPSED_EXT;
+// glGetQueryObjectui64vEXT has no prototype in the GLES 3.1 headers: loaded through EGL.
+PFNGLGETQUERYOBJECTUI64VEXTPROC get_query_object_ui64()
+{
+    // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast): EGL returns a generic function
+    static const auto function = reinterpret_cast<PFNGLGETQUERYOBJECTUI64VEXTPROC>(
+        eglGetProcAddress("glGetQueryObjectui64vEXT"));
+    // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
+    return function;
+}
+
+bool has_gl_extension(std::string_view name)
+{
+    GLint count = 0;
+    glGetIntegerv(GL_NUM_EXTENSIONS, &count);
+    for (GLint i = 0; i < count; ++i) {
+        const GLubyte* text = glGetStringi(GL_EXTENSIONS, static_cast<GLuint>(i));
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): GL text
+        if (text != nullptr && std::string_view(reinterpret_cast<const char*>(text)) == name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool timer_queries_available()
+{
+    return has_gl_extension("GL_EXT_disjoint_timer_query") && get_query_object_ui64() != nullptr;
+}
+#else
+constexpr bool k_gles = false;
 constexpr int k_required_gl_major = 4;
 constexpr int k_required_gl_minor = 3;
+constexpr GLenum k_time_elapsed = GL_TIME_ELAPSED;
+
+// GL_TIME_ELAPSED queries are core in OpenGL 4.3.
+bool timer_queries_available()
+{
+    return true;
+}
+#endif
 // Used when the driver does not report GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT.
 constexpr GLint k_default_ubo_alignment = 256;
 constexpr GLint k_vec4_components = 4;
 
-#ifndef SPH_GLES
+#ifndef __ANDROID__
 // APIENTRY comes from the platform headers via glcorearb.h; the signature is fixed by GL.
 // NOLINTBEGIN(misc-include-cleaner,bugprone-easily-swappable-parameters)
 void APIENTRY gl_debug_callback(GLenum /*source*/,
@@ -134,10 +177,11 @@ std::size_t variant_index(neighbor_search search)
 
 } // namespace
 
-gl_backend::gl_backend(platform_window& window, const backend_options& options) : window_(window)
+gl_backend::gl_backend(platform_window& window, const backend_options& options)
+    : window_(window), es_(k_gles), has_timer_queries_(timer_queries_available())
 {
-#ifdef SPH_GLES
-    es_ = true;
+#ifdef __ANDROID__
+    static_cast<void>(options.debug); // no debug output on GLES 3.1 without KHR_debug
 #else
     if (gl3wInit() != GL3W_OK) {
         throw std::runtime_error("failed to load OpenGL functions");
@@ -150,7 +194,6 @@ gl_backend::gl_backend(platform_window& window, const backend_options& options) 
         glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
         glDebugMessageCallback(gl_debug_callback, nullptr);
     }
-    has_timer_queries_ = true;
 #endif
     device_name_ = gl_string(GL_RENDERER);
     std::cout << "[INFO] OpenGL vendor:   " << gl_string(GL_VENDOR) << '\n'
@@ -179,11 +222,10 @@ gl_backend::gl_backend(platform_window& window, const backend_options& options) 
 
     glGenVertexArrays(1, &particle_vao_);
     glGenVertexArrays(1, &empty_vao_);
+    // NOLINTNEXTLINE(cppcoreguidelines-prefer-member-initializer): needs gl3wInit() first
     frame_ubo_ = create_buffer<frame_params_gpu>(GL_UNIFORM_BUFFER, 1, nullptr, GL_STREAM_DRAW);
 
-#ifndef SPH_GLES
     glGenQueries(static_cast<GLsizei>(timer_queries_.size()), timer_queries_.data());
-#endif
 }
 
 gl_backend::~gl_backend()
@@ -204,9 +246,7 @@ gl_backend::~gl_backend()
             glDeleteProgram(program);
         }
     }
-#ifndef SPH_GLES
     glDeleteQueries(static_cast<GLsizei>(timer_queries_.size()), timer_queries_.data());
-#endif
 }
 
 uint32_t gl_backend::build_program(std::initializer_list<std::pair<uint32_t, shader_id>> stages,
@@ -353,44 +393,54 @@ void gl_backend::dispatch_steps(uint32_t steps, neighbor_search search)
 
 void gl_backend::collect_timer_queries()
 {
-#ifndef SPH_GLES
+#ifdef __ANDROID__
+    // A disjoint event (e.g. a GPU frequency change) invalidates pending results.
+    GLint disjoint = GL_FALSE;
+    glGetIntegerv(GL_GPU_DISJOINT_EXT, &disjoint);
+#endif
     for (std::size_t i = 0; i < query_count; ++i) {
         if (!query_pending_.at(i)) {
             continue;
         }
-        GLint available = GL_FALSE;
-        glGetQueryObjectiv(timer_queries_.at(i), GL_QUERY_RESULT_AVAILABLE, &available);
-        if (available != GL_FALSE) {
-            GLuint64 ns = 0;
-            glGetQueryObjectui64v(timer_queries_.at(i), GL_QUERY_RESULT, &ns);
+        GLuint available = GL_FALSE;
+        glGetQueryObjectuiv(timer_queries_.at(i), GL_QUERY_RESULT_AVAILABLE, &available);
+        if (available == GL_FALSE) {
+            continue;
+        }
+        GLuint64 ns = 0;
+#ifdef __ANDROID__
+        get_query_object_ui64()(timer_queries_.at(i), GL_QUERY_RESULT, &ns);
+        const bool valid = disjoint == GL_FALSE;
+#else
+        glGetQueryObjectui64v(timer_queries_.at(i), GL_QUERY_RESULT, &ns);
+        const bool valid = true;
+#endif
+        if (valid) {
             last_timing_ = {.simulation_ms =
                                 static_cast<double>(ns) * k_milliseconds_per_nanosecond,
                             .steps = query_steps_.at(i)};
-            query_pending_.at(i) = false;
         }
+        query_pending_.at(i) = false;
     }
-#endif
 }
 
 void gl_backend::render_frame(const frame_input& input)
 {
     if (input.substeps > 0) {
-#ifdef SPH_GLES
-        dispatch_steps(input.substeps, input.search);
-#else
-        collect_timer_queries();
+        if (has_timer_queries_) {
+            collect_timer_queries();
+        }
         const bool timed = has_timer_queries_ && !query_pending_.at(next_query_);
         if (timed) {
-            glBeginQuery(GL_TIME_ELAPSED, timer_queries_.at(next_query_));
+            glBeginQuery(k_time_elapsed, timer_queries_.at(next_query_));
         }
         dispatch_steps(input.substeps, input.search);
         if (timed) {
-            glEndQuery(GL_TIME_ELAPSED);
+            glEndQuery(k_time_elapsed);
             query_steps_.at(next_query_) = input.substeps;
             query_pending_.at(next_query_) = true;
             next_query_ = (next_query_ + 1) % query_count;
         }
-#endif
     }
 
     int width = 0;
@@ -409,7 +459,7 @@ void gl_backend::render_frame(const frame_input& input)
 void gl_backend::draw(const frame_input& input, int width, int height)
 {
     const frame_params_gpu frame =
-        make_frame_params(graphics_api::opengl, input, box_size_, width, height);
+        make_frame_params(graphics_api::opengl, input, box_size_, {width, height}, 0);
     glBindBuffer(GL_UNIFORM_BUFFER, frame_ubo_);
     glBufferData(GL_UNIFORM_BUFFER, sizeof(frame), &frame, GL_STREAM_DRAW);
     glBindBuffer(GL_UNIFORM_BUFFER, 0);

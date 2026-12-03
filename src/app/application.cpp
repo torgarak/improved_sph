@@ -5,12 +5,12 @@
 #include "core/image.hpp"
 #include "core/simulation.hpp"
 #include "core/validation.hpp"
-#include "platform/glfw_window.hpp"
 #include "platform/window.hpp"
 #include "render/backend.hpp"
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -31,6 +31,7 @@ namespace {
 constexpr float k_rotate_step = glm::radians(5.0F);
 constexpr float k_drag_radians_per_pixel = 0.005F;
 constexpr float k_zoom_step = 0.9F;
+constexpr float k_aspect_tolerance = 1e-3F;
 constexpr uint32_t k_max_substeps = 64;
 // Spheres slightly larger than half the spacing so the fluid looks closed.
 constexpr float k_sphere_radius_per_spacing = 0.55F;
@@ -46,8 +47,9 @@ constexpr int k_benchmark_precision = 3;
 
 } // namespace
 
-application::application(app_options options)
-    : options_(std::move(options)), search_(options_.search), substeps_(options_.substeps)
+application::application(app_options options, window_factory make_window)
+    : options_(std::move(options)), make_window_(std::move(make_window)), search_(options_.search),
+      substeps_(options_.substeps)
 {
 }
 
@@ -70,7 +72,7 @@ void application::create_window_and_backend(bool visible)
     for (std::size_t i = 0; i < candidates.size(); ++i) {
         const graphics_api api = candidates.at(i);
         try {
-            window_ = std::make_unique<glfw_window>(api, options_.width, options_.height, visible);
+            window_ = make_window_(api, options_.width, options_.height, visible);
             backend_ = create_backend(*window_, options_.backend);
             window_->set_input_listener(this);
             return;
@@ -90,6 +92,10 @@ void application::create_window_and_backend(bool visible)
 void application::load_scene(scene_id scene)
 {
     options_.sim.scene = scene;
+    if (!backend_) {
+        scene_loaded_ = false; // loaded by the next attach_graphics()
+        return;
+    }
     setup_ = build_simulation(options_.sim);
     backend_->load_simulation(setup_);
     simulated_time_ = 0.0;
@@ -110,21 +116,45 @@ int application::run()
         return run_validation(*backend_, setup_, options_.validation) ? 0 : 1;
     }
 
-    create_window_and_backend(true);
-    load_scene(options_.sim.scene);
-    camera_.frame_box(setup_.box_size);
-
-    stats_start_ = std::chrono::steady_clock::now();
-    const auto run_start = stats_start_;
-    benchmark_totals totals;
-    while (run_frame(totals)) {
+    attach_graphics();
+    while (run_frame()) {
     }
     backend_->wait_idle();
-
-    if (options_.benchmark_frames > 0) {
-        print_benchmark(totals, run_start);
-    }
     return 0;
+}
+
+void application::attach_graphics()
+{
+    if (backend_) {
+        return;
+    }
+    create_window_and_backend(true);
+    if (scene_loaded_) {
+        backend_->load_simulation(setup_); // particles saved by detach_graphics()
+    }
+    else {
+        load_scene(options_.sim.scene);
+        frame_camera();
+        scene_loaded_ = true;
+    }
+    stats_start_ = std::chrono::steady_clock::now();
+    stats_frames_ = 0;
+    if (benchmark_.frames == 0) {
+        benchmark_start_ = stats_start_;
+    }
+    update_title();
+}
+
+void application::detach_graphics()
+{
+    if (!backend_) {
+        return;
+    }
+    // Positions and velocities are all the state there is; the grid is rebuilt every step.
+    setup_.particles = backend_->read_particles();
+    backend_->wait_idle();
+    backend_.reset();
+    window_.reset();
 }
 
 frame_input application::next_frame_input()
@@ -148,10 +178,10 @@ frame_input application::next_frame_input()
     return input;
 }
 
-bool application::run_frame(benchmark_totals& totals)
+bool application::run_frame()
 {
-    if (window_->should_close() || quit_) {
-        return false;
+    if (quit_ || !backend_ || window_->should_close()) {
+        return !quit_ && backend_ == nullptr; // no surface yet: keep waiting
     }
     window_->poll_events();
     int width = 0;
@@ -162,9 +192,12 @@ bool application::run_frame(benchmark_totals& totals)
         return true;
     }
 
+    if (camera_framed_ && std::abs(viewport_aspect() - framed_aspect_) > k_aspect_tolerance) {
+        frame_camera();
+    }
     frame_input input = next_frame_input();
     const bool last_benchmark_frame =
-        options_.benchmark_frames > 0 && totals.frames + 1 >= options_.benchmark_frames;
+        options_.benchmark_frames > 0 && benchmark_.frames + 1 >= options_.benchmark_frames;
     input.capture = capture_next_ || (last_benchmark_frame && !options_.screenshot_path.empty());
     backend_->render_frame(input);
     if (input.capture) {
@@ -172,10 +205,15 @@ bool application::run_frame(benchmark_totals& totals)
     }
     simulated_time_ += input.substeps * static_cast<double>(setup_.time_step);
     ++stats_frames_;
-    ++totals.frames;
-    update_statistics(totals);
+    ++benchmark_.frames;
+    update_statistics();
 
-    return options_.benchmark_frames == 0 || totals.frames < options_.benchmark_frames;
+    if (options_.benchmark_frames > 0 && benchmark_.frames >= options_.benchmark_frames) {
+        backend_->wait_idle();
+        print_benchmark();
+        return false;
+    }
+    return true;
 }
 
 void application::save_capture()
@@ -194,14 +232,14 @@ void application::save_capture()
     }
 }
 
-void application::update_statistics(benchmark_totals& totals)
+void application::update_statistics()
 {
     const gpu_timing timing = backend_->last_gpu_timing();
     if (timing.simulation_ms >= 0.0 && timing.steps > 0) {
         stats_gpu_ms_per_step_ = timing.simulation_ms / timing.steps;
-        if (options_.benchmark_frames > 0 && totals.frames > k_benchmark_warmup_frames) {
-            totals.gpu_ms += timing.simulation_ms;
-            totals.gpu_steps += timing.steps;
+        if (options_.benchmark_frames > 0 && benchmark_.frames > k_benchmark_warmup_frames) {
+            benchmark_.gpu_ms += timing.simulation_ms;
+            benchmark_.gpu_steps += timing.steps;
         }
     }
 
@@ -215,17 +253,16 @@ void application::update_statistics(benchmark_totals& totals)
     }
 }
 
-void application::print_benchmark(const benchmark_totals& totals,
-                                  std::chrono::steady_clock::time_point start) const
+void application::print_benchmark() const
 {
     const double seconds =
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - benchmark_start_).count();
     std::cout << std::fixed << std::setprecision(k_benchmark_precision) << "[BENCHMARK] "
               << to_string(backend_->api()) << " | " << backend_->device_name() << " | "
               << setup_.particle_count << " particles | " << to_string(search_) << " | "
-              << substeps_ << " steps/frame | " << totals.frames / seconds << " FPS";
-    if (totals.gpu_steps > 0) {
-        std::cout << " | GPU " << totals.gpu_ms / static_cast<double>(totals.gpu_steps)
+              << substeps_ << " steps/frame | " << benchmark_.frames / seconds << " FPS";
+    if (benchmark_.gpu_steps > 0) {
+        std::cout << " | GPU " << benchmark_.gpu_ms / static_cast<double>(benchmark_.gpu_steps)
                   << " ms/step";
     }
     std::cout << '\n';
@@ -233,6 +270,9 @@ void application::print_benchmark(const benchmark_totals& totals,
 
 void application::update_title()
 {
+    if (!backend_) {
+        return;
+    }
     std::ostringstream title;
     title << std::fixed << "SPH 3D | " << to_string(backend_->api()) << " | "
           << backend_->device_name() << " | " << setup_.particle_count << " particles | "
@@ -295,25 +335,31 @@ void application::on_action(input_action action)
             update_title();
             break;
         case input_action::reset_camera:
-            camera_.frame_box(setup_.box_size);
+            frame_camera();
             break;
         case input_action::rotate_left:
             camera_.orbit(-k_rotate_step);
+            camera_framed_ = false;
             break;
         case input_action::rotate_right:
             camera_.orbit(k_rotate_step);
+            camera_framed_ = false;
             break;
         case input_action::rotate_up:
             camera_.tilt(k_rotate_step);
+            camera_framed_ = false;
             break;
         case input_action::rotate_down:
             camera_.tilt(-k_rotate_step);
+            camera_framed_ = false;
             break;
         case input_action::zoom_in:
             camera_.zoom(k_zoom_step);
+            camera_framed_ = false;
             break;
         case input_action::zoom_out:
             camera_.zoom(1.0F / k_zoom_step);
+            camera_framed_ = false;
             break;
         case input_action::screenshot:
             capture_next_ = true;
@@ -321,23 +367,45 @@ void application::on_action(input_action action)
     }
 }
 
+void application::frame_camera()
+{
+    framed_aspect_ = viewport_aspect();
+    camera_.frame_box(setup_.box_size, framed_aspect_);
+    camera_framed_ = true;
+}
+
+float application::viewport_aspect() const
+{
+    int width = 0;
+    int height = 0;
+    if (window_) {
+        window_->framebuffer_size(width, height);
+    }
+    return width > 0 && height > 0 ? static_cast<float>(width) / static_cast<float>(height) : 1.0F;
+}
+
 void application::on_rotate_drag(glm::vec2 delta_pixels)
 {
+    camera_framed_ = false;
     camera_.orbit(-delta_pixels.x * k_drag_radians_per_pixel);
     camera_.tilt(delta_pixels.y * k_drag_radians_per_pixel);
 }
 
 void application::on_pan_drag(glm::vec2 delta_pixels)
 {
+    camera_framed_ = false;
     int width = 0;
     int height = 0;
-    window_->framebuffer_size(width, height);
+    if (window_) {
+        window_->framebuffer_size(width, height);
+    }
     const float scale = 1.0F / static_cast<float>(std::max(height, 1));
     camera_.pan(-delta_pixels.x * scale, delta_pixels.y * scale);
 }
 
 void application::on_zoom(float factor)
 {
+    camera_framed_ = false;
     camera_.zoom(factor);
 }
 

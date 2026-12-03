@@ -140,25 +140,95 @@ Get-ChildItem src -Recurse -Include *.cpp | ForEach-Object { clang-tidy -p build
 Third-party code (GLM, GLFW, gl3w, the Vulkan headers) is included as `SYSTEM`,
 so clang-tidy only reports on this project's sources.
 
-## Porting to Android
+## Android
 
-The parts that run on Android are already in place:
+The same code runs on Android 10+ (API 29) devices with Vulkan 1.1 or OpenGL ES
+3.1, as a `NativeActivity` with no Java code. The project is in `android/`; it
+builds the top-level `CMakeLists.txt` for `arm64-v8a` (phones) and `x86_64`
+(emulator). Shaders are compiled with the NDK's own `glslc`, so the Vulkan SDK is
+not needed.
 
-* every shader compiles as GLSL ES 3.10 (`#version 310 es`, checked with
-  glslangValidator), uses at most 4 SSBOs and 128-invocation work groups, and
-  rendering reads particles as vertex attributes (GLES may expose 0 vertex
-  shader storage blocks);
-* the GL backend uses only API common to GL 4.3 and GLES 3.1 and switches to
-  `<GLES3/gl31.h>` under `__ANDROID__`;
-* the Vulkan backend uses one universal queue, Vulkan 1.1, and picks a
-  supported composite alpha and transform;
-* shaders are embedded in the binary, so no asset loading is needed;
-* `CMakeLists.txt` skips GLFW and links `GLESv3` / `EGL` when `ANDROID` is set.
+### Building for Android
 
-Still to do: an Android `platform_window` implementation (`ANativeWindow`, EGL context or
-`VK_KHR_android_surface`), a GameActivity/NativeActivity entry point and Gradle
-project, touch mapping (drag rotates, two-finger drag pans, pinch zooms, all
-through the existing `input_listener`), and handling the swapchain pre-rotation.
+Requirements: Android Studio (or the command-line tools) with these SDK Manager
+packages: SDK platform 37, NDK 30.0.16248370 and CMake 4.1.2 (it includes Ninja;
+the version is pinned in `android/app/build.gradle.kts`). Open `android/` in
+Android Studio and run, or from PowerShell with `JAVA_HOME` set to a JDK 17+:
+
+```powershell
+$env:JAVA_HOME = 'C:\Program Files\Android\Android Studio\jbr'
+```
+
+```powershell
+cd android; .\gradlew.bat installDebug
+```
+
+To run clang-tidy on the Android-only code, use the compile database that Gradle
+writes to `android/app/.cxx/Debug/<hash>/arm64-v8a/`. Pass the NDK clang's
+resource directory, or the NDK's libc++ headers will not parse:
+`--extra-arg=-resource-dir=<ndk>/toolchains/llvm/prebuilt/windows-x86_64/lib/clang/21`.
+
+### Running on Android
+
+| Touch | Action |
+|-------|--------|
+| One-finger drag | orbit |
+| Two-finger drag / pinch | pan / zoom |
+| Double tap | reset camera |
+| Two-finger tap | pause / resume |
+| Three-finger tap | next scene |
+| Four-finger tap | toggle uniform grid / brute force |
+
+A hardware keyboard (or the emulator's) uses the desktop keys. Rotating the
+device keeps the simulation running. Leaving the app keeps the particle state,
+and it resumes where it stopped.
+
+The default is 30,000 particles. Command-line options go in the `args` intent
+extra, and the output (including the FPS / GPU-time line every 5 s) is in logcat
+under the tag `improved_sph`:
+
+```powershell
+adb shell am start -S -n io.github.multiprecision.improvedsph/android.app.NativeActivity --es args "'--api opengl --particles 60000'"
+```
+
+```powershell
+adb shell am start -S -n io.github.multiprecision.improvedsph/android.app.NativeActivity --es args "'--validate 300'"
+```
+
+```powershell
+adb logcat -s improved_sph
+```
+
+Screenshots (`P`) are saved to `/sdcard/Android/data/io.github.multiprecision.improvedsph/files/`.
+
+Measured on a Galaxy A55 (Exynos 1480, Xclipse 530, Android 17) with
+`--benchmark 600`, 4 steps per frame, uniform grid:
+
+| Particles | Vulkan | OpenGL ES (ANGLE) |
+|-----------|--------|-------------------|
+| 29,233 | 1.99 ms/step, 105 FPS | 2.12 ms/step, 98 FPS |
+| 58,812 | 4.58 ms/step, 49 FPS | 4.69 ms/step, 48 FPS |
+
+`--validate 300` passes on both APIs there. The maximum relative density error
+against the CPU reference is 3.7e-7 on Vulkan and 4.8e-7 on OpenGL ES.
+
+### Implementation notes
+
+* `src/platform/android/`: `android_window` (EGL ES 3.1 context or
+  `VK_KHR_android_surface`), `touch_gestures` (platform-independent gesture
+  recognizer), `android_main.cpp` (lifecycle, input, logcat, intent arguments).
+* The app creates the graphics surface when the activity's window appears.
+  When the window goes away, it reads the particles back and destroys the
+  surface.
+* Vulkan uses *pre-rotation*. The swapchain keeps the display's native orientation
+  (`preTransform = currentTransform`) and the projection rotates the scene, so
+  the compositor needs no extra rotation pass. `VK_SUBOPTIMAL_KHR` does not
+  trigger a swapchain rebuild; size and transform changes are checked every
+  frame instead.
+* Every shader compiles as GLSL ES 3.10, uses at most 4 SSBOs and 128-invocation
+  work groups, and rendering reads particles as vertex attributes (GLES may
+  expose 0 vertex shader storage blocks). The GL backend uses only the API common
+  to GL 4.3 and GLES 3.1.
 
 ## License
 

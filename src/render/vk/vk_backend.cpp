@@ -216,6 +216,39 @@ evaluate_device(VkPhysicalDevice device, VkSurfaceKHR surface, uint32_t index)
                             .score = device_type_score(properties.deviceType)};
 }
 
+constexpr int k_degrees_per_quarter_turn = 90;
+
+// Clockwise quarter turns of a rotation transform (0 for identity and mirrored ones).
+int quarter_turns(VkSurfaceTransformFlagBitsKHR transform)
+{
+    switch (transform) {
+        case VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR:
+            return 1;
+        case VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR:
+            return 2;
+        case VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR:
+            return 3; // NOLINT(cppcoreguidelines-avoid-magic-numbers): three quarter turns
+        default:
+            return 0;
+    }
+}
+
+// The surface's current rotation when the swapchain can take it (pre-rotation),
+// else identity. Mirrored transforms are left to the compositor.
+VkSurfaceTransformFlagBitsKHR choose_transform(const VkSurfaceCapabilitiesKHR& capabilities)
+{
+    const VkSurfaceTransformFlagBitsKHR current = capabilities.currentTransform;
+    const bool rotation =
+        current == VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR || quarter_turns(current) != 0;
+    if (rotation && (capabilities.supportedTransforms & current) != 0U) {
+        return current;
+    }
+    if ((capabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) != 0U) {
+        return VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    }
+    return current;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -450,7 +483,11 @@ void vulkan_backend::create_device()
     }
 
     const VkPipelineCacheCreateInfo cache_info{.sType =
-                                                   VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+                                                   VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+                                               .pNext = nullptr,
+                                               .flags = 0,
+                                               .initialDataSize = 0,
+                                               .pInitialData = nullptr};
     VK_CHECK(vkCreatePipelineCache(device_, &cache_info, nullptr, &pipeline_cache_));
 }
 
@@ -571,6 +608,18 @@ void vulkan_backend::create_swapchain()
                                    capabilities.minImageExtent.height,
                                    capabilities.maxImageExtent.height);
     }
+    // Pre-rotation: render in the display's native orientation and rotate the scene
+    // in the projection (see make_frame_params), so the compositor does not need an
+    // extra rotation pass. currentExtent is reported in the current orientation.
+    swapchain_transform_ = choose_transform(capabilities);
+    const int turns = quarter_turns(swapchain_transform_);
+    if (turns % 2 != 0) {
+        std::swap(extent.width, extent.height);
+    }
+    if (turns != 0) {
+        std::cout << "[INFO] swapchain pre-rotated by " << turns * k_degrees_per_quarter_turn
+                  << " degrees\n";
+    }
     swapchain_extent_ = extent;
     if (extent.width == 0 || extent.height == 0) {
         return; // minimised; recreated when the window has a size again
@@ -610,10 +659,6 @@ void vulkan_backend::create_swapchain()
         }
     }
     capture_supported_ = (capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0U;
-    const VkSurfaceTransformFlagBitsKHR transform =
-        (capabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) != 0U
-            ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
-            : capabilities.currentTransform;
 
     const VkSwapchainCreateInfoKHR create_info{
         .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
@@ -630,7 +675,7 @@ void vulkan_backend::create_swapchain()
         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
         .queueFamilyIndexCount = 0,
         .pQueueFamilyIndices = nullptr,
-        .preTransform = transform,
+        .preTransform = swapchain_transform_,
         .compositeAlpha = composite_alpha,
         .presentMode = present_mode,
         .clipped = VK_TRUE,
@@ -726,8 +771,8 @@ void vulkan_backend::create_framebuffers(VkExtent2D extent)
             .layers = 1};
         VK_CHECK(vkCreateFramebuffer(device_, &framebuffer_info, nullptr, &framebuffers_.at(i)));
 
-        const VkSemaphoreCreateInfo semaphore_info{.sType =
-                                                       VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        const VkSemaphoreCreateInfo semaphore_info{
+            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = nullptr, .flags = 0};
         VK_CHECK(vkCreateSemaphore(device_, &semaphore_info, nullptr, &render_finished_.at(i)));
     }
 }
@@ -1075,8 +1120,8 @@ void vulkan_backend::create_frames()
                                            .pNext = nullptr,
                                            .flags = VK_FENCE_CREATE_SIGNALED_BIT};
         VK_CHECK(vkCreateFence(device_, &fence_info, nullptr, &frame.fence));
-        const VkSemaphoreCreateInfo semaphore_info{.sType =
-                                                       VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        const VkSemaphoreCreateInfo semaphore_info{
+            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = nullptr, .flags = 0};
         VK_CHECK(vkCreateSemaphore(device_, &semaphore_info, nullptr, &frame.image_available));
 
         frame.frame_ubo = create_buffer({.size = sizeof(frame_params_gpu),
@@ -1486,24 +1531,42 @@ bool vulkan_backend::ensure_swapchain()
     if (width <= 0 || height <= 0) {
         return false; // minimised
     }
-    if (swapchain_dirty_ || swapchain_ == VK_NULL_HANDLE ||
-        std::cmp_not_equal(swapchain_extent_.width, width) ||
-        std::cmp_not_equal(swapchain_extent_.height, height)) {
+    bool rotated = false;
+    if (swapchain_ != VK_NULL_HANDLE) {
+        // A 180 degree turn changes neither the window size nor the result codes,
+        // so the transform is polled.
+        VkSurfaceCapabilitiesKHR capabilities; // filled by the call below
+        VK_CHECK(
+            vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_device_, surface_, &capabilities));
+        rotated = choose_transform(capabilities) != swapchain_transform_;
+    }
+    const VkExtent2D display = display_extent();
+    if (swapchain_dirty_ || swapchain_ == VK_NULL_HANDLE || rotated ||
+        std::cmp_not_equal(display.width, width) || std::cmp_not_equal(display.height, height)) {
         recreate_swapchain();
     }
     return swapchain_ != VK_NULL_HANDLE;
+}
+
+VkExtent2D vulkan_backend::display_extent() const
+{
+    if (quarter_turns(swapchain_transform_) % 2 != 0) {
+        return {.width = swapchain_extent_.height, .height = swapchain_extent_.width};
+    }
+    return swapchain_extent_;
 }
 
 void vulkan_backend::record_frame(frame_resources& frame,
                                   const frame_input& input,
                                   uint32_t image_index)
 {
+    const VkExtent2D display = display_extent();
     const frame_params_gpu frame_params =
         make_frame_params(graphics_api::vulkan,
                           input,
                           box_size_,
-                          static_cast<int>(swapchain_extent_.width),
-                          static_cast<int>(swapchain_extent_.height));
+                          {static_cast<int>(display.width), static_cast<int>(display.height)},
+                          quarter_turns(swapchain_transform_));
     std::memcpy(frame.frame_ubo.mapped, &frame_params, sizeof(frame_params));
 
     VkCommandBuffer cmd = frame.command_buffer;
@@ -1691,10 +1754,13 @@ void vulkan_backend::submit_and_present(frame_resources& frame, uint32_t image_i
                                    .pImageIndices = &image_index,
                                    .pResults = nullptr};
     const VkResult presented = vkQueuePresentKHR(queue_, &present);
-    if (presented == VK_ERROR_OUT_OF_DATE_KHR || presented == VK_SUBOPTIMAL_KHR) {
+    // SUBOPTIMAL is not acted on: size and transform changes are detected in
+    // ensure_swapchain(), and on Android SUBOPTIMAL also reports a transform the
+    // swapchain deliberately does not use (recreating would not help).
+    if (presented == VK_ERROR_OUT_OF_DATE_KHR) {
         swapchain_dirty_ = true;
     }
-    else {
+    else if (presented != VK_SUBOPTIMAL_KHR) {
         VK_CHECK(presented);
     }
 }
@@ -1723,6 +1789,8 @@ void vulkan_backend::finish_capture(const frame_resources& frame)
         pixel.back() = k_opaque_alpha;
         std::ranges::copy(pixel, texel.begin());
     }
+    // Undo the pre-rotation so the file shows what is on screen.
+    capture_ = rotate_clockwise(capture_, -quarter_turns(swapchain_transform_));
 }
 
 } // namespace sph

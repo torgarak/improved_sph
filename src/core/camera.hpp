@@ -10,8 +10,9 @@ namespace sph {
 // drag / wheel to it, a touch front end would map one-finger drag / pinch.
 class orbit_camera {
 public:
-    // Look at the centre of an axis-aligned box from a three-quarter view.
-    void frame_box(const glm::vec3& box_size);
+    // Look at the centre of an axis-aligned box from a three-quarter view, far
+    // enough away that it fits a viewport of the given width / height.
+    void frame_box(const glm::vec3& box_size, float aspect);
 
     // Rotate around the vertical axis through the target.
     void orbit(float yaw_radians);

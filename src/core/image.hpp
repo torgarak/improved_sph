@@ -29,6 +29,9 @@ struct rgba_image {
     return static_cast<std::size_t>(image.width) * k_rgba_channels;
 }
 
+// The image turned clockwise by `quarter_turns` x 90 degrees (any integer).
+[[nodiscard]] rgba_image rotate_clockwise(const rgba_image& image, int quarter_turns);
+
 // Writes an 8-bit RGBA PNG (stored deflate blocks, no external dependency).
 // Returns false if the file cannot be written.
 bool write_png(const std::string& path, const rgba_image& image);
