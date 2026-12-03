@@ -1,0 +1,34 @@
+// Copyright (c) 2017-2026, Samuel Ivan Gunadi. MIT License.
+//
+// Pass 1 of the counting sort: bin every particle into its grid cell.
+// atomicAdd returns the particle's rank inside the cell, so the scatter pass can
+// place it without a second atomic (Hoetzlein, "Fast Fixed-Radius Nearest
+// Neighbors", GTC 2014). Cell counters are zeroed by the first scan pass.
+
+#include "common.glsl"
+
+layout(local_size_x = WORK_GROUP_SIZE) in;
+
+layout(std430, binding = 1) readonly buffer particle_buffer
+{
+    particle particles[];
+};
+layout(std430, binding = 3) buffer grid_buffer
+{
+    uint grid_data[];
+};
+layout(std430, binding = 4) writeonly buffer bin_buffer
+{
+    uvec2 bins[];
+}; // (cell, rank)
+
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= PARTICLE_COUNT) {
+        return;
+    }
+    uint cell = cell_index(cell_coord(particles[i].position.xyz));
+    uint rank = atomicAdd(grid_data[CELL_COUNT_BASE + cell], 1u);
+    bins[i] = uvec2(cell, rank);
+}

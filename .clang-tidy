@@ -1,0 +1,54 @@
+---
+Checks:
+  - '-*'
+  - 'bugprone-*'
+  - 'cert-*'
+  - 'clang-analyzer-*'
+  - 'concurrency-*'
+  - 'cppcoreguidelines-*'
+  - 'misc-*'
+  - 'modernize-*'
+  - 'performance-*'
+  - 'portability-*'
+  - 'readability-*'
+  - '-modernize-use-trailing-return-type'
+  - '-readability-identifier-length'
+  - '-readability-magic-numbers'
+
+WarningsAsErrors: ''
+HeaderFilterRegex: '.*'
+FormatStyle: file
+
+CheckOptions:
+  # Naming & Layout (Section NL / std aesthetic)
+  readability-identifier-naming.NamespaceCase: lower_case
+  readability-identifier-naming.ClassCase: lower_case
+  readability-identifier-naming.StructCase: lower_case
+  readability-identifier-naming.UnionCase: lower_case
+  readability-identifier-naming.EnumCase: lower_case
+  readability-identifier-naming.EnumConstantCase: lower_case
+  readability-identifier-naming.TypeAliasCase: lower_case
+  readability-identifier-naming.TypedefCase: lower_case
+  readability-identifier-naming.FunctionCase: lower_case
+  readability-identifier-naming.MethodCase: lower_case
+  readability-identifier-naming.VariableCase: lower_case
+  readability-identifier-naming.ParameterCase: lower_case
+  readability-identifier-naming.MemberCase: lower_case
+  readability-identifier-naming.PrivateMemberSuffix: '_'
+  readability-identifier-naming.ProtectedMemberSuffix: '_'
+  readability-identifier-naming.ConstantCase: lower_case
+  readability-identifier-naming.ConstexprVariableCase: lower_case
+  readability-identifier-naming.TemplateParameterCase: CamelCase
+  readability-identifier-naming.ConceptCase: CamelCase
+  readability-identifier-naming.MacroDefinitionCase: UPPER_CASE
+
+  # C++ Core Guidelines & Modernize tuning
+  # (IgnoredValues is not an option of this check; these two express '0,1,2,-1')
+  cppcoreguidelines-avoid-magic-numbers.IgnoredIntegerValues: '0;1;2;-1'
+  cppcoreguidelines-avoid-magic-numbers.IgnoredFloatingPointValues: '0.0;1.0;2.0;-1.0'
+  cppcoreguidelines-special-member-functions.AllowSoleDefaultDtor: true
+  cppcoreguidelines-explicit-virtual-functions.IgnoreDestructors: true
+  cppcoreguidelines-init-variables.MathHeader: '<cmath>'
+  modernize-use-nullptr.NullMacros: 'NULL'
+  modernize-use-default-member-init.UseAssignment: false
+  performance-for-range-copy.WarnOnAllAutoCopies: true

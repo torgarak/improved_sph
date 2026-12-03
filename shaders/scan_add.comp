@@ -1,0 +1,47 @@
+// Copyright (c) 2017-2026, Samuel Ivan Gunadi. MIT License.
+//
+// Exclusive prefix sum, propagation level: add the (already scanned) block sum of
+// each block to every element of that block. See scan_blocks.comp.
+
+#include "common.glsl"
+
+layout(local_size_x = WORK_GROUP_SIZE) in;
+
+#define SCAN_ELEMENTS_PER_INVOCATION 4u
+#define SCAN_BLOCK_SIZE (uint(WORK_GROUP_SIZE) * SCAN_ELEMENTS_PER_INVOCATION)
+
+layout(std430, binding = 3) buffer grid_buffer
+{
+    uint grid_data[];
+};
+
+#ifdef VULKAN
+layout(push_constant) uniform scan_params
+{
+    uvec4 scan;
+    uvec4 flags;
+}
+pc;
+#else
+layout(std140, binding = 1) uniform scan_params
+{
+    uvec4 scan;
+    uvec4 flags;
+}
+pc;
+#endif
+
+void main()
+{
+    uint n = pc.scan.x;
+    uint dst = pc.scan.z;
+    uint block_offset = grid_data[pc.scan.w + gl_WorkGroupID.x];
+    uint base =
+        gl_WorkGroupID.x * SCAN_BLOCK_SIZE + gl_LocalInvocationID.x * SCAN_ELEMENTS_PER_INVOCATION;
+    for (uint k = 0u; k < SCAN_ELEMENTS_PER_INVOCATION; ++k) {
+        uint index = base + k;
+        if (index < n) {
+            grid_data[dst + index] += block_offset;
+        }
+    }
+}

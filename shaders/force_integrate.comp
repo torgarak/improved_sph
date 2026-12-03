@@ -1,0 +1,87 @@
+// Copyright (c) 2017-2026, Samuel Ivan Gunadi. MIT License.
+//
+// Pressure + viscosity forces (Mueller et al. 2003) followed directly by the
+// semi-implicit Euler step of the thesis. Fusing the integrator into the force
+// pass removes one dispatch, one barrier and the force buffer: the pass reads only
+// the sorted buffer and writes only the particle buffer, so there is no hazard.
+//
+// The particle buffer ends up in sorted order, which keeps the next step's
+// counting pass coherent and the render pass reads it as the vertex stream.
+
+#include "common.glsl"
+#include "neighbor_search.glsl"
+
+layout(local_size_x = WORK_GROUP_SIZE) in;
+
+layout(std430, binding = 1) writeonly buffer particle_buffer
+{
+    particle particles[];
+};
+layout(std430, binding = 2) readonly buffer sorted_buffer
+{
+    particle sorted_particles[];
+};
+layout(std430, binding = 3) readonly buffer grid_buffer
+{
+    uint grid_data[];
+};
+
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= PARTICLE_COUNT) {
+        return;
+    }
+    vec3 position = sorted_particles[i].position.xyz;
+    vec4 velocity_density = sorted_particles[i].velocity;
+    vec3 velocity = velocity_density.xyz;
+    float density = velocity_density.w;
+    float pressure = pressure_from_density(density);
+
+    float h = sim.kernel.x;
+    float h2 = sim.kernel.y;
+    float min_r = 1e-5 * h;
+
+    vec3 pressure_sum = vec3(0.0);
+    vec3 viscosity_sum = vec3(0.0);
+    NEIGHBOR_SEARCH_BEGIN(position)
+    FOR_EACH_NEIGHBOR(j)
+    {
+        vec3 delta = position - sorted_particles[j].position.xyz;
+        float r2 = dot(delta, delta);
+        if (r2 < h2 && j != i) {
+            vec4 neighbor_velocity_density = sorted_particles[j].velocity;
+            float neighbor_density = neighbor_velocity_density.w;
+            float r = sqrt(r2);
+            float w = h - r;
+            float inv_density = 1.0 / neighbor_density;
+            // -grad W_spiky points from j to i: (h - r)^2 * delta / r.
+            // Skipped for coincident particles (the original normalize(0) gave NaN).
+            if (r > min_r) {
+                float shared_pressure = 0.5 * (pressure + pressure_from_density(neighbor_density));
+                pressure_sum += (shared_pressure * inv_density * w * w / r) * delta;
+            }
+            // laplacian W_viscosity = 45 / (pi h^6) * (h - r)
+            viscosity_sum += (neighbor_velocity_density.xyz - velocity) * (inv_density * w);
+        }
+    }
+
+    // a = F / rho; the common factor m * 45 / (pi h^6) is applied once here.
+    // Gravity: F_ext = rho * g, so its acceleration is g.
+    vec3 acceleration = sim.kernel.w * (pressure_sum + sim.material.w * viscosity_sum) / density +
+                        sim.gravity_dt.xyz;
+
+    float dt = sim.gravity_dt.w;
+    velocity += dt * acceleration;
+    position += dt * velocity;
+
+    // Container walls on all three axes (the original else-if chain only handled
+    // one wall per step, letting particles escape through corners).
+    vec3 box = sim.box_size.xyz;
+    vec3 hit = vec3(lessThan(position, vec3(0.0))) + vec3(greaterThan(position, box));
+    velocity *= vec3(1.0) - hit * (1.0 + sim.grid.w);
+    position = clamp(position, vec3(0.0), box);
+
+    particles[i].position = vec4(position, 1.0);
+    particles[i].velocity = vec4(velocity, 0.0);
+}

@@ -1,0 +1,89 @@
+// Copyright (c) 2017-2026, Samuel Ivan Gunadi. MIT License.
+//
+// Exclusive prefix sum, block level. Each work group scans SCAN_BLOCK_SIZE
+// (= 128 invocations x 4 elements) consecutive uints of the grid buffer and writes
+// the block total to a block-sums array. The host repeats this on the block sums
+// until a single block remains, then scan_add.comp propagates the offsets back
+// down (see sph::build_simulation()). Turns cell counts into cell start indices.
+//
+// Plain shared-memory Hillis-Steele scan: subgroup arithmetic would be faster on
+// Vulkan 1.1 but is unavailable on GLES 3.1, and this pass is a tiny fraction of
+// the frame (one uint per grid cell).
+
+#include "common.glsl"
+
+layout(local_size_x = WORK_GROUP_SIZE) in;
+
+#define SCAN_ELEMENTS_PER_INVOCATION 4u
+#define SCAN_BLOCK_SIZE (uint(WORK_GROUP_SIZE) * SCAN_ELEMENTS_PER_INVOCATION)
+
+layout(std430, binding = 3) buffer grid_buffer
+{
+    uint grid_data[];
+};
+
+// scan.x: element count, scan.y: source offset, scan.z: destination offset
+// (may equal source), scan.w: block sums offset. flags.x != 0: zero the source
+// after reading (used to reset the cell counters for the next step).
+#ifdef VULKAN
+layout(push_constant) uniform scan_params
+{
+    uvec4 scan;
+    uvec4 flags;
+}
+pc;
+#else
+layout(std140, binding = 1) uniform scan_params
+{
+    uvec4 scan;
+    uvec4 flags;
+}
+pc;
+#endif
+
+shared uint s_totals[WORK_GROUP_SIZE];
+
+void main()
+{
+    uint n = pc.scan.x;
+    uint src = pc.scan.y;
+    uint dst = pc.scan.z;
+    uint lid = gl_LocalInvocationID.x;
+    uint base = gl_WorkGroupID.x * SCAN_BLOCK_SIZE + lid * SCAN_ELEMENTS_PER_INVOCATION;
+
+    uint values[SCAN_ELEMENTS_PER_INVOCATION];
+    uint total = 0u;
+    for (uint k = 0u; k < SCAN_ELEMENTS_PER_INVOCATION; ++k) {
+        uint index = base + k;
+        values[k] = index < n ? grid_data[src + index] : 0u;
+        total += values[k];
+        if (pc.flags.x != 0u && index < n) {
+            grid_data[src + index] = 0u;
+        }
+    }
+
+    // Inclusive scan of the per-invocation totals.
+    s_totals[lid] = total;
+    memoryBarrierShared();
+    barrier();
+    for (uint offset = 1u; offset < uint(WORK_GROUP_SIZE); offset <<= 1u) {
+        uint addend = lid >= offset ? s_totals[lid - offset] : 0u;
+        memoryBarrierShared();
+        barrier();
+        s_totals[lid] += addend;
+        memoryBarrierShared();
+        barrier();
+    }
+
+    uint running = s_totals[lid] - total; // exclusive prefix of this invocation
+    for (uint k = 0u; k < SCAN_ELEMENTS_PER_INVOCATION; ++k) {
+        uint index = base + k;
+        if (index < n) {
+            grid_data[dst + index] = running;
+        }
+        running += values[k];
+    }
+    if (lid == uint(WORK_GROUP_SIZE) - 1u) {
+        grid_data[pc.scan.w + gl_WorkGroupID.x] = s_totals[lid];
+    }
+}

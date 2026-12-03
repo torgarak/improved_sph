@@ -1,0 +1,14 @@
+# Build output
+/build/
+/out/
+*.spv
+
+# IDE
+.vs/
+.vscode/
+.idea/
+CMakeUserPresets.json
+*.user
+
+# Screenshots saved by the app
+screenshot_*.png

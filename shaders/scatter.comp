@@ -1,0 +1,43 @@
+// Copyright (c) 2017-2026, Samuel Ivan Gunadi. MIT License.
+//
+// Final pass of the counting sort: copy every particle to its slot in the sorted
+// buffer, cell_start[cell] + rank. Particles of the same cell become contiguous,
+// which is what makes the neighbour loops coherent in memory.
+//
+// BRUTE_FORCE: plain copy (the brute-force passes still need a separate read
+// buffer so the integrator can write positions without a data race).
+
+#include "common.glsl"
+
+layout(local_size_x = WORK_GROUP_SIZE) in;
+
+layout(std430, binding = 1) readonly buffer particle_buffer
+{
+    particle particles[];
+};
+layout(std430, binding = 2) writeonly buffer sorted_buffer
+{
+    particle sorted_particles[];
+};
+layout(std430, binding = 3) readonly buffer grid_buffer
+{
+    uint grid_data[];
+};
+layout(std430, binding = 4) readonly buffer bin_buffer
+{
+    uvec2 bins[];
+};
+
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= PARTICLE_COUNT) {
+        return;
+    }
+#ifdef BRUTE_FORCE
+    sorted_particles[i] = particles[i];
+#else
+    uvec2 bin = bins[i];
+    sorted_particles[grid_data[CELL_START_BASE + bin.x] + bin.y] = particles[i];
+#endif
+}

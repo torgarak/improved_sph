@@ -1,0 +1,51 @@
+// Copyright (c) 2017-2026, Samuel Ivan Gunadi. MIT License.
+//
+// Density: rho_i = sum_j m W_poly6(|x_i - x_j|, h), including j == i.
+// Pressure is not stored; the force pass derives it from the density.
+//
+// Compared with the thesis version:
+//   * neighbour candidates come from the uniform grid instead of all N particles,
+//   * the r < h test is done on r^2, so no sqrt() is needed,
+//   * the poly6 constant m * 315 / (64 pi h^9) is precomputed on the CPU, the
+//     kernel is evaluated as t * t * t instead of pow(),
+//   * out-of-range invocations exit (the original read and wrote past the end of
+//     the buffers when N was not a multiple of the work group size).
+
+#include "common.glsl"
+#include "neighbor_search.glsl"
+
+layout(local_size_x = WORK_GROUP_SIZE) in;
+
+// Reads position of the neighbours, writes velocity.w of particle i only:
+// disjoint members, so no data race inside the dispatch.
+layout(std430, binding = 2) buffer sorted_buffer
+{
+    particle sorted_particles[];
+};
+layout(std430, binding = 3) readonly buffer grid_buffer
+{
+    uint grid_data[];
+};
+
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= PARTICLE_COUNT) {
+        return;
+    }
+    vec3 position = sorted_particles[i].position.xyz;
+    float h2 = sim.kernel.y;
+
+    float sum = 0.0;
+    NEIGHBOR_SEARCH_BEGIN(position)
+    FOR_EACH_NEIGHBOR(j)
+    {
+        vec3 delta = position - sorted_particles[j].position.xyz;
+        float r2 = dot(delta, delta);
+        if (r2 < h2) {
+            float t = h2 - r2;
+            sum += t * t * t;
+        }
+    }
+    sorted_particles[i].velocity.w = sim.kernel.z * sum;
+}
